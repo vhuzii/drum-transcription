@@ -1,0 +1,16 @@
+audio_path,midi_path,bpm,duration,source,recording_id,split
+data/processed/kit_calibrated/audio/kit_0006.wav,data/processed/kit_calibrated/midi/kit_0006.mid,120.0,4.0,kit_calibrated,kit_0006,validation
+data/processed/kit_calibrated/audio/kit_0011.wav,data/processed/kit_calibrated/midi/kit_0011.mid,120.0,4.0,kit_calibrated,kit_0011,validation
+data/processed/kit_calibrated/audio/kit_0030.wav,data/processed/kit_calibrated/midi/kit_0030.mid,120.0,4.0,kit_calibrated,kit_0030,validation
+data/processed/kit_calibrated/audio/kit_0034.wav,data/processed/kit_calibrated/midi/kit_0034.mid,120.0,4.0,kit_calibrated,kit_0034,validation
+data/processed/kit_calibrated/audio/kit_0044.wav,data/processed/kit_calibrated/midi/kit_0044.mid,120.0,4.0,kit_calibrated,kit_0044,validation
+data/processed/kit_calibrated/audio/kit_0049.wav,data/processed/kit_calibrated/midi/kit_0049.mid,120.0,4.0,kit_calibrated,kit_0049,validation
+data/processed/kit_calibrated/audio/kit_0054.wav,data/processed/kit_calibrated/midi/kit_0054.mid,120.0,4.0,kit_calibrated,kit_0054,validation
+data/processed/kit_calibrated/audio/kit_0058.wav,data/processed/kit_calibrated/midi/kit_0058.mid,120.0,4.0,kit_calibrated,kit_0058,validation
+data/processed/kit_calibrated/audio/kit_0067.wav,data/processed/kit_calibrated/midi/kit_0067.mid,120.0,4.0,kit_calibrated,kit_0067,validation
+data/processed/kit_calibrated/audio/kit_0074.wav,data/processed/kit_calibrated/midi/kit_0074.mid,120.0,4.0,kit_calibrated,kit_0074,validation
+data/processed/kit_calibrated/audio/kit_0082.wav,data/processed/kit_calibrated/midi/kit_0082.mid,120.0,4.0,kit_calibrated,kit_0082,validation
+data/processed/kit_calibrated/audio/kit_0085.wav,data/processed/kit_calibrated/midi/kit_0085.mid,120.0,4.0,kit_calibrated,kit_0085,validation
+data/processed/kit_calibrated/audio/kit_0088.wav,data/processed/kit_calibrated/midi/kit_0088.mid,120.0,4.0,kit_calibrated,kit_0088,validation
+data/processed/kit_calibrated/audio/kit_0090.wav,data/processed/kit_calibrated/midi/kit_0090.mid,120.0,4.0,kit_calibrated,kit_0090,validation
+data/processed/kit_calibrated/audio/kit_0098.wav,data/processed/kit_calibrated/midi/kit_0098.mid,120.0,4.0,kit_calibrated,kit_0098,validation

@@ -1,0 +1,10 @@
+# Core + common tooling. For full ML stack:
+#   pip install -e ".[dev,train,ui]"
+numpy>=1.26
+pandas>=2.2
+PyYAML>=6.0
+pretty_midi>=0.2.10
+mido>=1.3.0
+torch>=2.2
+torchaudio>=2.2
+matplotlib>=3.8

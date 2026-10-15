@@ -1,0 +1,110 @@
+{
+  "dataset": {
+    "type": "synthetic",
+    "n_phrases": 200,
+    "bars": 2,
+    "bpm": 120.0,
+    "seed": 42,
+    "classes": [
+      "kick",
+      "snare",
+      "hihat_closed"
+    ],
+    "split": "70/15/15 by recording_id",
+    "note": "Open corpora (E-GMD / Groove MIDI) were not bundled; results are on procedural synthetic drums for a reproducible baseline."
+  },
+  "cnn": {
+    "run_dir": "runs/baseline_cnn_2026-09-26_131033",
+    "train_seconds": 33.735867333976785,
+    "metrics": {
+      "macro_precision": 0.6582633687016304,
+      "macro_recall": 0.8445667684885999,
+      "macro_f1": 0.7397776244862481,
+      "micro_f1": 0.7342192691029902,
+      "exact_match_accuracy": 0.9748697916666667,
+      "grid_accuracy": 0.9861111111111112,
+      "onset_f1": 0.0,
+      "mean_abs_timing_error": 0.0,
+      "simultaneous_f1": 0.9110320284697508,
+      "per_class": [
+        {
+          "name": "kick",
+          "precision": 0.646551724137931,
+          "recall": 0.8458646616541353,
+          "f1": 0.7328990228013029,
+          "support": 266,
+          "tp": 225,
+          "fp": 123,
+          "fn": 41
+        },
+        {
+          "name": "snare",
+          "precision": 0.7007874015748031,
+          "recall": 0.8725490196078431,
+          "f1": 0.777292576419214,
+          "support": 102,
+          "tp": 89,
+          "fp": 38,
+          "fn": 13
+        },
+        {
+          "name": "hihat_closed",
+          "precision": 0.6274509803921569,
+          "recall": 0.8152866242038217,
+          "f1": 0.7091412742382273,
+          "support": 157,
+          "tp": 128,
+          "fp": 76,
+          "fn": 29
+        }
+      ]
+    }
+  },
+  "crnn": {
+    "run_dir": "runs/crnn_2026-09-26_131118",
+    "train_seconds": 97.60628416700638,
+    "metrics": {
+      "macro_precision": 0.5947323320026721,
+      "macro_recall": 0.874953244232099,
+      "macro_f1": 0.7080050221659783,
+      "micro_f1": 0.7044410413476263,
+      "exact_match_accuracy": 0.9716145833333333,
+      "grid_accuracy": 0.9832465277777778,
+      "onset_f1": 0.0,
+      "mean_abs_timing_error": 0.0,
+      "simultaneous_f1": 0.9261430246189917,
+      "per_class": [
+        {
+          "name": "kick",
+          "precision": 0.5763546798029556,
+          "recall": 0.8796992481203008,
+          "f1": 0.6964285714285715,
+          "support": 266,
+          "tp": 234,
+          "fp": 172,
+          "fn": 32
+        },
+        {
+          "name": "snare",
+          "precision": 0.6095890410958904,
+          "recall": 0.8725490196078431,
+          "f1": 0.7177419354838709,
+          "support": 102,
+          "tp": 89,
+          "fp": 57,
+          "fn": 13
+        },
+        {
+          "name": "hihat_closed",
+          "precision": 0.5982532751091703,
+          "recall": 0.8726114649681529,
+          "f1": 0.7098445595854922,
+          "support": 157,
+          "tp": 137,
+          "fp": 92,
+          "fn": 20
+        }
+      ]
+    }
+  }
+}

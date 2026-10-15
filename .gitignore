@@ -1,0 +1,44 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Local data — never commit audio, MIDI corpora, or features
+data/raw/**
+!data/raw/**/.gitkeep
+data/processed/**
+!data/processed/**/.gitkeep
+data/manifests/*.csv
+data/manifests/*.json
+data/splits/*.csv
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.mid
+*.midi
+
+# Experiments and artefacts
+checkpoints/**
+!checkpoints/.gitkeep
+outputs/**
+!outputs/.gitkeep
+runs/
+*.pt
+*.pth
+*.ckpt
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
