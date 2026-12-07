@@ -81,14 +81,28 @@ def events_to_frame_targets(
     hop_length: int = DEFAULT_HOP_LENGTH,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     onset_frames: int = 1,
+    use_raw_times: bool = False,
 ) -> np.ndarray:
-    """Map quantized onsets onto the spectrogram time axis.
+    """Map onsets onto the spectrogram time axis.
 
-    Each 1/16 onset activates ``onset_frames`` consecutive frames centred on
-    (or starting at) the nearest frame. Shape: ``[n_frames, n_classes]``.
+    By default onsets are first quantized to the 1/16 grid (offset 0), which
+    suits phrases rendered on that grid. With ``use_raw_times`` each onset is
+    placed at its own timestamp, as needed for live recordings that do not start
+    on a grid line. Each onset activates ``onset_frames`` consecutive frames
+    starting at the nearest frame. Shape: ``[n_frames, n_classes]``.
     """
-    grid = events_to_multihot(events, bpm, class_names=class_names)
     target = np.zeros((n_frames, len(class_names)), dtype=np.float32)
+    if use_raw_times:
+        column = {name: i for i, name in enumerate(class_names)}
+        for event in events:
+            if event.instrument not in column:
+                continue
+            frame = round(event.timestamp * sample_rate / hop_length)
+            for offset in range(onset_frames):
+                if 0 <= frame + offset < n_frames:
+                    target[frame + offset, column[event.instrument]] = 1.0
+        return target
+    grid = events_to_multihot(events, bpm, class_names=class_names)
     step = seconds_per_sixteenth(bpm)
     for grid_index in range(grid.shape[0]):
         if not grid[grid_index].any():

@@ -1,0 +1,50 @@
+# Train from scratch on auto-mixed phrases from data/raw/my_kit.
+# Manifests are written by: drum-transcription calibrate-kit
+seed: 42
+experiment_name: calibrate_cnn_scratch
+
+audio:
+  sample_rate: 22050
+  n_fft: 1024
+  hop_length: 256
+  n_mels: 128
+  f_min: 20.0
+  f_max: 11025.0
+  normalize: true
+
+model:
+  name: cnn
+  classes:
+    - kick
+    - snare
+    - hihat_closed
+
+training:
+  batch_size: 16
+  max_epochs: 30
+  learning_rate: 0.001
+  weight_decay: 0.0
+  early_stopping_patience: 8
+  gradient_clip_norm: 1.0
+  pos_weight: null
+  num_workers: 0
+  segment_frames: 128
+  scheduler:
+    name: reduce_on_plateau
+    factor: 0.5
+    patience: 3
+
+inference:
+  default_threshold: 0.5
+  note_duration_seconds: 0.08
+  velocity: 100
+  peak_min_distance_seconds: 0.03
+
+quantization:
+  subdivision: 16
+
+data:
+  train_manifest: data/splits/kit_calibrated/train.csv
+  val_manifest: data/splits/kit_calibrated/validation.csv
+  test_manifest: data/splits/kit_calibrated/test.csv
+  live_label_snap_ms: 25

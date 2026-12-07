@@ -26,8 +26,50 @@ st.caption("WAV → multi-label onsets → 1/16 grid → MIDI")
 
 with st.sidebar:
     st.header("Settings")
-    bpm = st.number_input("BPM", min_value=40.0, max_value=240.0, value=120.0, step=1.0)
+    auto_bpm = st.checkbox(
+        "Auto-detect BPM and grid offset",
+        value=True,
+        help="Estimate tempo and beat phase from the audio. Untick to enter BPM manually.",
+    )
+    bpm = st.number_input(
+        "BPM",
+        min_value=40.0,
+        max_value=240.0,
+        value=120.0,
+        step=1.0,
+        disabled=auto_bpm,
+    )
     checkpoint = st.text_input("Checkpoint path", value="checkpoints/best_model.pt")
+    with st.expander("Class thresholds", expanded=False):
+        st.caption(
+            "Override onset thresholds from the checkpoint. "
+            "Higher = fewer notes for that class."
+        )
+        override_thresholds = st.checkbox("Override thresholds", value=False)
+        thr_kick = st.slider("kick", 0.0, 1.0, 0.8, 0.05, disabled=not override_thresholds)
+        thr_snare = st.slider("snare", 0.0, 1.0, 0.9, 0.05, disabled=not override_thresholds)
+        thr_hh = st.slider(
+            "hihat_closed", 0.0, 1.0, 0.9, 0.05, disabled=not override_thresholds
+        )
+    regularize_pulse = st.checkbox(
+        "Regularize hi-hat pulse",
+        value=True,
+        help="Snap closed hi-hat hits that are near a steady pulse onto it.",
+    )
+    pulse_period_label = st.selectbox(
+        "Hi-hat pulse",
+        ("auto", "eighths (1/8)", "quarters (1/4)"),
+        index=0,
+        disabled=not regularize_pulse,
+    )
+    pulse_fill = st.slider(
+        "Hi-hat gap fill (max missing pulse hits)",
+        0,
+        4,
+        1,
+        disabled=not regularize_pulse,
+        help="Only used for quarter-note or slower pulses. 0 = never invent notes.",
+    )
     uploaded = st.file_uploader("Upload WAV", type=["wav"])
     run = st.button("Transcribe", type="primary")
 
@@ -46,17 +88,43 @@ if run:
     audio_path.write_bytes(uploaded.getvalue())
     midi_path = tmp_dir / "output.mid"
     events_path = tmp_dir / "events.json"
+    thresholds = (
+        {
+            "kick": float(thr_kick),
+            "snare": float(thr_snare),
+            "hihat_closed": float(thr_hh),
+        }
+        if override_thresholds
+        else None
+    )
 
     with st.spinner("Transcribing…"):
+        period_map = {"auto": None, "eighths (1/8)": 2, "quarters (1/4)": 4}
         result = transcribe_audio_to_midi(
             audio_path,
             ckpt,
-            bpm=float(bpm),
+            bpm=None if auto_bpm else float(bpm),
             midi_path=midi_path,
             events_path=events_path,
+            thresholds=thresholds,
+            regularize_pulse=regularize_pulse,
+            pulse_fill_max_gaps=int(pulse_fill),
+            pulse_period_sixteenths=period_map[pulse_period_label],
         )
 
     st.success(f"Found {len(result.quantized_events)} quantized events")
+    if result.tempo is not None and auto_bpm:
+        if result.tempo.reliable:
+            st.info(
+                f"Detected tempo: **{result.bpm:.1f} BPM**, grid offset "
+                f"{result.grid_offset * 1000:.0f} ms "
+                f"(confidence {result.tempo.confidence:.2f})"
+            )
+        else:
+            st.warning(
+                f"Tempo detection was unreliable; fell back to {result.bpm:.0f} BPM. "
+                "Untick auto-detect and enter the BPM manually."
+            )
 
     col1, col2 = st.columns(2)
     with col1:
@@ -72,9 +140,10 @@ if run:
         duration = max((e.timestamp for e in result.quantized_events), default=0.0) + 0.5
         grid = events_to_multihot(
             list(result.raw_events),
-            float(bpm),
+            result.bpm,
             duration_seconds=duration,
             class_names=MVP_DRUM_CLASSES,
+            offset=result.grid_offset,
         )
         fig = grid_matrix_figure(grid, MVP_DRUM_CLASSES, title="Predicted 1/16 grid")
         st.pyplot(fig)
@@ -105,4 +174,4 @@ if run:
             mime="application/json",
         )
 else:
-    st.info("Upload a WAV, set BPM and checkpoint, then press Transcribe.")
+    st.info("Upload a WAV, choose auto or manual BPM and a checkpoint, then press Transcribe.")

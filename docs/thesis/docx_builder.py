@@ -1,8 +1,7 @@
-"""Helpers that render a thesis into DOCX following DSTU 3008:2015 layout.
-
-Layout: A4, margins left 30 / right 10 / top 20 / bottom 20 mm, Times New Roman
-14 pt, line spacing 1.5, first-line indent 1.25 cm, justified text, page numbers
-at the top-centre (title page unnumbered).
+"""Render a thesis into DOCX following the LNU Faculty of Applied Mathematics and
+Informatics guidelines (2023): A4, margins left 25 / right 10 / top 20 / bottom 20 mm,
+Times New Roman 14 pt, 1.5 line spacing, 1.25 cm first-line indent, justified text,
+page number in the top-right corner (not on the title page).
 """
 
 from __future__ import annotations
@@ -13,16 +12,20 @@ from pathlib import Path
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 FONT = "Times New Roman"
 MONO = "Courier New"
-_INLINE = re.compile(r"(\*\*.+?\*\*|`.+?`)")
-_CITE = re.compile(r"\[\[(\w+)\]\]")
+TEXT_WIDTH_CM = 21.0 - 2.5 - 1.0
+_INLINE = re.compile(r"(\*\*.+?\*\*|`.+?`|_\{.+?\}|\^\{.+?\})")
+_CITE = re.compile(r"\[\[([\w,\s]+)\]\]")
 _REF = re.compile(r"<<(\w+):(\w+)>>")
+# Ukrainian letters allowed for list items and appendices (no Ґ, Є, З, І, Ї, Й, О, Ч, Ь).
+LIST_LETTERS = "абвгдежиклмнпрстуфхцшщюя"
+APPENDIX_LETTERS = "АБВДЕЖКЛМНПРСТУФХЦШЩЮЯ"
 
 
 def _force_fonts(element_rpr, name: str) -> None:
@@ -46,7 +49,8 @@ def _style_font(style, size: float, *, bold: bool = False, italic: bool = False)
     _force_fonts(style.element.get_or_add_rPr(), FONT)
 
 
-def _run(paragraph, text: str, *, size: float = 14, bold=None, italic=None, mono=False):
+def _run(paragraph, text: str, *, size: float = 14, bold=None, italic=None, mono=False,
+         sub=False, sup=False):
     run = paragraph.add_run(text)
     name = MONO if mono else FONT
     run.font.name = name
@@ -55,6 +59,10 @@ def _run(paragraph, text: str, *, size: float = 14, bold=None, italic=None, mono
         run.bold = bold
     if italic is not None:
         run.italic = italic
+    if sub:
+        run.font.subscript = True
+    if sup:
+        run.font.superscript = True
     _force_fonts(run._element.get_or_add_rPr(), name)
     return run
 
@@ -77,16 +85,45 @@ def _field(paragraph, instruction: str, placeholder: str = "1", size: float = 14
         run._r.append(element)
 
 
+def _no_borders(table) -> None:
+    tbl_pr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        element = OxmlElement(f"w:{edge}")
+        element.set(qn("w:val"), "nil")
+        borders.append(element)
+    tbl_pr.append(borders)
+
+
+def _repeat_header(row) -> None:
+    tr_pr = row._tr.get_or_add_trPr()
+    element = OxmlElement("w:tblHeader")
+    element.set(qn("w:val"), "true")
+    tr_pr.append(element)
+
+
+def bib_sort_key(entry: str) -> tuple[int, str]:
+    """Cyrillic entries first, then Latin; alphabetical inside each group."""
+    first = entry.strip()[0]
+    return (0 if "\u0400" <= first <= "\u04ff" else 1, entry.lower())
+
+
 class ThesisBuilder:
-    """Stateful DOCX writer with automatic numbering and citation tracking."""
+    """Stateful DOCX writer with automatic numbering of sections, figures, tables,
+    formulas and alphabetically ordered citations."""
 
     def __init__(self, bibliography: dict[str, str], labels: dict[str, str] | None = None):
         self.bibliography = bibliography
+        ordered = sorted(bibliography, key=lambda k: bib_sort_key(bibliography[k]))
+        self.bib_number = {key: i for i, key in enumerate(ordered, start=1)}
         self.labels: dict[str, str] = labels or {}
         self.new_labels: dict[str, str] = {}
-        self.cited: list[str] = []
-        self.chapter = 0
+        self.cited: set[str] = set()
+        self.chapter: str = "0"
+        self.section = 0
+        self.subsection = 0
         self.counters = {"tab": 0, "fig": 0, "eq": 0}
+        self.appendix_index = 0
         self.doc = Document()
         self._setup()
 
@@ -95,7 +132,7 @@ class ThesisBuilder:
         section = self.doc.sections[0]
         section.orientation = WD_ORIENT.PORTRAIT
         section.page_width, section.page_height = Cm(21.0), Cm(29.7)
-        section.left_margin, section.right_margin = Cm(3.0), Cm(1.0)
+        section.left_margin, section.right_margin = Cm(2.5), Cm(1.0)
         section.top_margin = section.bottom_margin = Cm(2.0)
         section.header_distance = Cm(1.0)
         section.different_first_page_header_footer = True
@@ -108,26 +145,27 @@ class ThesisBuilder:
         fmt.first_line_indent = Cm(1.25)
         fmt.space_before = fmt.space_after = Pt(0)
         fmt.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        fmt.widow_control = True
 
-        for name, size in (("Heading 1", 14), ("Heading 2", 14), ("Heading 3", 14)):
+        for name in ("Heading 1", "Heading 2", "Heading 3"):
             style = styles[name]
-            _style_font(style, size, bold=True, italic=(name == "Heading 3"))
+            _style_font(style, 14, bold=True)
             style.paragraph_format.keep_with_next = True
             style.paragraph_format.line_spacing = 1.5
         h1 = styles["Heading 1"].paragraph_format
         h1.alignment = WD_ALIGN_PARAGRAPH.CENTER
         h1.first_line_indent = Cm(0)
-        h1.space_after = Pt(12)
+        h1.space_before = Pt(0)
+        h1.space_after = Pt(21)
         for name in ("Heading 2", "Heading 3"):
             fmt2 = styles[name].paragraph_format
-            fmt2.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            fmt2.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             fmt2.first_line_indent = Cm(1.25)
             fmt2.space_before, fmt2.space_after = Pt(12), Pt(6)
 
-        # Page number: top centre, not on the title page.
         header = section.header
         paragraph = header.paragraphs[0]
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         paragraph.paragraph_format.first_line_indent = Cm(0)
         _field(paragraph, "PAGE", "2", 14)
 
@@ -137,12 +175,25 @@ class ThesisBuilder:
         settings.append(update)
 
     # ---------------------------------------------------------------- expand
-    def _cite(self, key: str) -> str:
-        if key not in self.bibliography:
-            raise KeyError(f"Unknown bibliography key: {key}")
-        if key not in self.cited:
-            self.cited.append(key)
-        return f"[{self.cited.index(key) + 1}]"
+    def _cite(self, keys: str) -> str:
+        numbers = []
+        for key in (k.strip() for k in keys.split(",")):
+            if key not in self.bibliography:
+                raise KeyError(f"Unknown bibliography key: {key}")
+            self.cited.add(key)
+            numbers.append(self.bib_number[key])
+        numbers.sort()
+        parts: list[str] = []
+        start = prev = numbers[0]
+        for n in [*numbers[1:], None]:
+            if n is not None and n == prev + 1:
+                prev = n
+                continue
+            parts.append(str(start) if start == prev else
+                         f"{start}, {prev}" if prev == start + 1 else f"{start}–{prev}")
+            if n is not None:
+                start = prev = n
+        return "[" + ", ".join(parts) + "]"
 
     def _expand(self, text: str) -> str:
         text = _CITE.sub(lambda m: self._cite(m.group(1)), text)
@@ -156,75 +207,116 @@ class ThesisBuilder:
                 _run(paragraph, chunk[2:-2], size=size, bold=True, italic=italic)
             elif chunk.startswith("`") and chunk.endswith("`"):
                 _run(paragraph, chunk[1:-1], size=size - 2, mono=True)
+            elif chunk.startswith("_{") and chunk.endswith("}"):
+                _run(paragraph, chunk[2:-1], size=size, bold=bold, italic=italic, sub=True)
+            elif chunk.startswith("^{") and chunk.endswith("}"):
+                _run(paragraph, chunk[2:-1], size=size, bold=bold, italic=italic, sup=True)
             else:
                 _run(paragraph, chunk, size=size, bold=bold, italic=italic)
 
-    def _number(self, kind: str, key: str | None) -> str:
+    # ------------------------------------------------------------- structure
+    def page_break(self) -> None:
+        self.doc.add_page_break()
+
+    def paragraph(self, *, align=WD_ALIGN_PARAGRAPH.LEFT, indent_cm: float = 0.0,
+                  spacing: float = 1.0, before: float = 0, after: float = 0):
+        paragraph = self.doc.add_paragraph()
+        paragraph.alignment = align
+        fmt = paragraph.paragraph_format
+        fmt.first_line_indent = Cm(indent_cm)
+        fmt.line_spacing = spacing
+        fmt.space_before, fmt.space_after = Pt(before), Pt(after)
+        return paragraph
+
+    def plain_title(self, text: str, *, page_break: bool = True) -> None:
+        """Centered title that is not a TOC entry (e.g. ЗМІСТ)."""
+        paragraph = self.paragraph(align=WD_ALIGN_PARAGRAPH.CENTER, spacing=1.5, after=21)
+        paragraph.paragraph_format.page_break_before = page_break
+        _run(paragraph, text.upper(), bold=True)
+
+    def structural(self, text: str) -> None:
+        """Unnumbered structural element (ВСТУП, ВИСНОВКИ ...) on a new page."""
+        paragraph = self.doc.add_paragraph(style="Heading 1")
+        paragraph.paragraph_format.page_break_before = True
+        paragraph.add_run(text.upper())
+
+    def chapter_title(self, text: str) -> None:
+        self.chapter = str(int(self.chapter) + 1)
+        self.section = 0
+        self.counters = {"tab": 0, "fig": 0, "eq": 0}
+        paragraph = self.doc.add_paragraph(style="Heading 1")
+        paragraph.paragraph_format.page_break_before = True
+        paragraph.add_run(f"{self.chapter} {text.upper()}")
+
+    def h2(self, text: str) -> None:
+        self.section += 1
+        self.subsection = 0
+        self.doc.add_paragraph(f"{self.chapter}.{self.section} {text}", style="Heading 2")
+
+    def h3(self, text: str) -> None:
+        self.subsection += 1
+        self.doc.add_paragraph(
+            f"{self.chapter}.{self.section}.{self.subsection} {text}", style="Heading 3"
+        )
+
+    def appendix(self, title: str) -> None:
+        letter = APPENDIX_LETTERS[self.appendix_index]
+        self.appendix_index += 1
+        self.chapter = letter
+        self.counters = {"tab": 0, "fig": 0, "eq": 0}
+        paragraph = self.doc.add_paragraph(style="Heading 1")
+        paragraph.paragraph_format.page_break_before = True
+        paragraph.add_run(f"Додаток {letter}")
+        paragraph.add_run().add_break(WD_BREAK.LINE)
+        paragraph.add_run(title)
+
+    def _label(self, kind: str, key: str | None) -> str:
         self.counters[kind] += 1
         label = f"{self.chapter}.{self.counters[kind]}"
         if key:
             self.new_labels[f"{kind}:{key}"] = label
         return label
 
-    # ------------------------------------------------------------- structure
-    def page_break(self) -> None:
-        self.doc.add_page_break()
-
-    def plain_title(self, text: str, *, page_break: bool = True) -> None:
-        """Centered bold caption that is *not* a TOC heading (e.g. annotation)."""
-        paragraph = self.doc.add_paragraph()
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        paragraph.paragraph_format.first_line_indent = Cm(0)
-        paragraph.paragraph_format.page_break_before = page_break
-        paragraph.paragraph_format.space_after = Pt(12)
-        _run(paragraph, text, bold=True)
-
-    def h1(self, text: str, *, chapter: bool = False) -> None:
-        if chapter:
-            self.chapter += 1
-            self.counters = {"tab": 0, "fig": 0, "eq": 0}
-        paragraph = self.doc.add_paragraph(style="Heading 1")
-        paragraph.paragraph_format.page_break_before = True
-        paragraph.add_run(text)
-
-    def h2(self, text: str) -> None:
-        self.doc.add_paragraph(text, style="Heading 2")
-
-    def h3(self, text: str) -> None:
-        self.doc.add_paragraph(text, style="Heading 3")
-
     def p(self, text: str) -> None:
         self._rich(self.doc.add_paragraph(), text)
 
     def bullets(self, items: list[str]) -> None:
         for item in items:
-            paragraph = self.doc.add_paragraph()
-            self._rich(paragraph, f"– {item}")
+            self._rich(self.doc.add_paragraph(), f"– {item}")
+
+    def enum(self, items: list[str]) -> None:
+        for letter, item in zip(LIST_LETTERS, items, strict=False):
+            self._rich(self.doc.add_paragraph(), f"{letter}) {item}")
 
     def numbered(self, items: list[str]) -> None:
         for index, item in enumerate(items, start=1):
-            paragraph = self.doc.add_paragraph()
-            self._rich(paragraph, f"{index}) {item}")
+            self._rich(self.doc.add_paragraph(), f"{index}) {item}")
 
     def formula(self, text: str, key: str | None = None) -> None:
-        label = self._number("eq", key)
-        paragraph = self.doc.add_paragraph()
+        label = self._label("eq", key)
+        paragraph = self.paragraph(spacing=1.5, before=6, after=6)
         fmt = paragraph.paragraph_format
-        fmt.first_line_indent = Cm(0)
-        fmt.tab_stops.add_tab_stop(Cm(8.5), WD_TAB_ALIGNMENT.CENTER)
-        fmt.tab_stops.add_tab_stop(Cm(17.0), WD_TAB_ALIGNMENT.RIGHT)
+        fmt.tab_stops.add_tab_stop(Cm(TEXT_WIDTH_CM / 2), WD_TAB_ALIGNMENT.CENTER)
+        fmt.tab_stops.add_tab_stop(Cm(TEXT_WIDTH_CM), WD_TAB_ALIGNMENT.RIGHT)
         _run(paragraph, "\t")
-        _run(paragraph, self._expand(text), italic=True)
+        self._rich(paragraph, text, italic=True)
         _run(paragraph, f"\t({label})")
+
+    def where(self, items: list[str]) -> None:
+        """Explanation of formula symbols: first line starts with «де», one symbol per line."""
+        for index, item in enumerate(items):
+            end = "." if index == len(items) - 1 else ";"
+            prefix = "де " if index == 0 else ""
+            paragraph = self.doc.add_paragraph()
+            if index:
+                paragraph.paragraph_format.first_line_indent = Cm(1.25 + 0.75)
+            self._rich(paragraph, f"{prefix}{item}{end}")
 
     def code(self, text: str) -> None:
         for line in text.strip("\n").splitlines():
-            paragraph = self.doc.add_paragraph()
-            fmt = paragraph.paragraph_format
-            fmt.first_line_indent = Cm(0)
-            fmt.line_spacing = 1.0
-            fmt.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            paragraph = self.paragraph()
             _run(paragraph, line if line else " ", size=10, mono=True)
+        self.paragraph()
 
     # ---------------------------------------------------------------- tables
     def table(
@@ -235,74 +327,84 @@ class ThesisBuilder:
         *,
         key: str | None = None,
         widths_cm: list[float] | None = None,
+        size: float = 12,
     ) -> None:
-        label = self._number("tab", key)
-        cap = self.doc.add_paragraph()
-        cap.paragraph_format.first_line_indent = Cm(0)
+        label = self._label("tab", key)
+        cap = self.paragraph(align=WD_ALIGN_PARAGRAPH.RIGHT, spacing=1.5, before=6)
         cap.paragraph_format.keep_with_next = True
-        cap.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        _run(cap, f"Таблиця {label} — {self._expand(caption)}")
+        _run(cap, f"Таблиця {label} – {self._expand(caption)}")
 
         table = self.doc.add_table(rows=1 + len(rows), cols=len(header))
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _repeat_header(table.rows[0])
         for col, title in enumerate(header):
-            self._cell(table.cell(0, col), title, bold=True, center=True)
+            self._cell(table.cell(0, col), title, bold=True, center=True, size=size)
         for row_index, row in enumerate(rows, start=1):
             for col, value in enumerate(row):
-                numeric = bool(re.fullmatch(r"[\d\s,.\-–/±%]+", value.strip())) and value.strip()
-                self._cell(table.cell(row_index, col), value, center=bool(numeric) or col > 0)
+                numeric = bool(re.fullmatch(r"[\d\s,.\-–/±%+×]+", value.strip()))
+                self._cell(table.cell(row_index, col), value, center=numeric, size=size)
         if widths_cm:
             for row in table.rows:
                 for col, width in enumerate(widths_cm):
                     row.cells[col].width = Cm(width)
-        spacer = self.doc.add_paragraph()
-        spacer.paragraph_format.first_line_indent = Cm(0)
-        spacer.paragraph_format.line_spacing = 1.0
+        self.paragraph(spacing=1.0, after=6)
 
-    def _cell(self, cell, text: str, *, bold: bool = False, center: bool = False) -> None:
+    def _cell(self, cell, text: str, *, bold: bool = False, center: bool = False,
+              size: float = 12) -> None:
         paragraph = cell.paragraphs[0]
         fmt = paragraph.paragraph_format
         fmt.first_line_indent = Cm(0)
         fmt.line_spacing = 1.0
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.LEFT
-        self._rich(paragraph, text, size=12, bold=bold or None)
+        self._rich(paragraph, text, size=size, bold=bold or None)
+
+    def definitions(self, items: list[tuple[str, str]]) -> None:
+        """Two-column list (term – description) without borders, alphabetical order."""
+        table = self.doc.add_table(rows=len(items), cols=2)
+        _no_borders(table)
+        for row, (term, description) in zip(table.rows, sorted(items, key=lambda t: t[0].lower()),
+                                            strict=True):
+            row.cells[0].width, row.cells[1].width = Cm(3.5), Cm(14.0)
+            for cell, text in ((row.cells[0], term), (row.cells[1], f"– {description}")):
+                paragraph = cell.paragraphs[0]
+                paragraph.paragraph_format.first_line_indent = Cm(0)
+                paragraph.paragraph_format.line_spacing = 1.5
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                self._rich(paragraph, text)
 
     # --------------------------------------------------------------- figures
-    def figure(self, path: Path, caption: str, *, key: str | None = None, width_cm: float = 15.0):
-        label = self._number("fig", key)
-        paragraph = self.doc.add_paragraph()
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        paragraph.paragraph_format.first_line_indent = Cm(0)
+    def figure(self, path: Path, caption: str, *, key: str | None = None,
+               width_cm: float = 15.0, note: str | None = None) -> None:
+        label = self._label("fig", key)
+        paragraph = self.paragraph(align=WD_ALIGN_PARAGRAPH.CENTER, before=6)
         paragraph.paragraph_format.keep_with_next = True
-        paragraph.paragraph_format.line_spacing = 1.0
         paragraph.add_run().add_picture(str(path), width=Cm(width_cm))
-        cap = self.doc.add_paragraph()
-        cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        cap.paragraph_format.first_line_indent = Cm(0)
-        cap.paragraph_format.space_after = Pt(8)
-        _run(cap, f"Рисунок {label} — {self._expand(caption)}")
+        if note:
+            explanation = self.paragraph(align=WD_ALIGN_PARAGRAPH.CENTER, spacing=1.0)
+            explanation.paragraph_format.keep_with_next = True
+            self._rich(explanation, note, size=12)
+        cap = self.paragraph(align=WD_ALIGN_PARAGRAPH.CENTER, spacing=1.5, after=6)
+        _run(cap, f"Рисунок {label} – {self._expand(caption)}")
 
     # ------------------------------------------------------------------- TOC
     def toc(self) -> None:
         self.plain_title("ЗМІСТ")
-        paragraph = self.doc.add_paragraph()
-        paragraph.paragraph_format.first_line_indent = Cm(0)
+        paragraph = self.paragraph()
         _field(
             paragraph,
             'TOC \\o "1-2" \\h \\z \\u',
-            "Щоб побачити зміст: правою кнопкою миші → «Оновити поле» (або F9).",
+            "Зміст оновиться при відкритті документа (або: правою кнопкою → «Оновити поле»).",
             14,
         )
 
     def bibliography_section(self) -> None:
-        self.h1("СПИСОК ВИКОРИСТАНИХ ДЖЕРЕЛ")
-        for number, key in enumerate(self.cited, start=1):
-            paragraph = self.doc.add_paragraph()
-            self._rich(paragraph, f"{number}. {self.bibliography[key]}")
+        self.structural("СПИСОК ВИКОРИСТАНИХ ДЖЕРЕЛ")
         unused = [k for k in self.bibliography if k not in self.cited]
         if unused:
             raise ValueError(f"Bibliography entries never cited: {unused}")
+        for key, number in sorted(self.bib_number.items(), key=lambda kv: kv[1]):
+            self._rich(self.doc.add_paragraph(), f"{number}. {self.bibliography[key]}")
 
     def save(self, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

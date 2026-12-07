@@ -31,6 +31,50 @@ DEFAULT_CALIBRATION_OUTPUT = Path("data/processed/kit_calibrated")
 DEFAULT_CALIBRATION_SPLITS = Path("data/splits/kit_calibrated")
 DEFAULT_CALIBRATION_MANIFEST = Path("data/manifests/kit_calibrated_phrases.csv")
 
+# The attack is the first sample above this fraction of the file's peak.
+ATTACK_PEAK_FRACTION = 0.1
+# Keep a little audio before the attack so the transient is not clipped.
+ATTACK_PRE_ROLL_SECONDS = 0.005
+# The tail ends at the last sample above this fraction of the peak (-40 dB).
+TAIL_PEAK_FRACTION = 0.01
+TAIL_FADE_SECONDS = 0.005
+
+
+def trim_one_shot(
+    audio: np.ndarray,
+    sample_rate: int,
+    *,
+    attack_fraction: float = ATTACK_PEAK_FRACTION,
+    pre_roll_seconds: float = ATTACK_PRE_ROLL_SECONDS,
+    tail_fraction: float = TAIL_PEAK_FRACTION,
+) -> tuple[np.ndarray, float]:
+    """Cut leading silence and the near-silent tail from a one-shot.
+
+    Phrase labels sit at the moment a one-shot is *placed*, so any silence before
+    the attack shifts the audio against its label (here: 0.2-0.35 s for hand-recorded
+    hits), and the model then learns to fire before the sound. Trimming makes the
+    start of the array coincide with the attack.
+
+    Returns:
+        ``(trimmed_audio, removed_leading_seconds)``. Silent or empty input is
+        returned unchanged with ``0.0``.
+    """
+    magnitude = np.abs(audio)
+    if magnitude.size == 0:
+        return audio, 0.0
+    peak = float(magnitude.max())
+    if peak <= 0.0:
+        return audio, 0.0
+    attack = int(np.argmax(magnitude >= attack_fraction * peak))
+    start = max(0, attack - round(pre_roll_seconds * sample_rate))
+    above_tail = np.flatnonzero(magnitude >= tail_fraction * peak)
+    end = int(above_tail[-1]) + 1 if above_tail.size else magnitude.size
+    trimmed = audio[start:end].astype(np.float32, copy=True)
+    fade = min(round(TAIL_FADE_SECONDS * sample_rate), trimmed.size)
+    if fade > 1:
+        trimmed[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    return trimmed, start / float(sample_rate)
+
 
 @dataclass
 class KitClassStatus:
@@ -40,6 +84,7 @@ class KitClassStatus:
     n_user_wavs: int
     paths: list[str] = field(default_factory=list)
     source: str = "procedural"  # "user" | "procedural" | "mixed" (unused)
+    mean_trimmed_lead_ms: float = 0.0
 
 
 @dataclass
@@ -102,9 +147,7 @@ def inspect_kit(
         "record stacked hits unless you want real microphone bleed.",
     ]
     if not has_any:
-        notes.append(
-            "No personal WAVs found — phrases will use procedural one-shots only."
-        )
+        notes.append("No personal WAVs found — phrases will use procedural one-shots only.")
     else:
         missing = [c.class_name for c in per_class if c.n_user_wavs == 0]
         if missing:
@@ -131,11 +174,14 @@ def build_calibration_bank(
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     seed: int = 42,
     procedural_per_missing_class: int = 4,
+    trim_silence: bool = True,
 ) -> tuple[dict[str, list[np.ndarray]], KitBankReport]:
     """Load user one-shots; synthesize in-memory hits for any missing class.
 
     Does **not** write procedural WAVs into ``kit_root`` (keeps the folder clean).
-    Sample lengths are unrestricted.
+    Sample lengths are unrestricted, but with ``trim_silence`` (default) the leading
+    silence before the attack and the near-silent tail are removed in memory
+    (``trim_one_shot``) so that phrase labels line up with the attack.
     """
     report = inspect_kit(kit_root, classes=classes)
     root = Path(kit_root)
@@ -146,6 +192,19 @@ def build_calibration_bank(
         name = status.class_name
         if bank.get(name):
             status.source = "user"
+            if trim_silence:
+                leads: list[float] = []
+                trimmed_hits: list[np.ndarray] = []
+                for hit in bank[name]:
+                    trimmed, lead = trim_one_shot(hit, sample_rate)
+                    trimmed_hits.append(trimmed)
+                    leads.append(lead)
+                bank[name] = trimmed_hits
+                status.mean_trimmed_lead_ms = float(np.mean(leads)) * 1000.0
+                report.notes.append(
+                    f"{name}: trimmed {status.mean_trimmed_lead_ms:.0f} ms of leading "
+                    f"silence on average ({len(leads)} file(s))."
+                )
             continue
         status.source = "procedural"
         bank[name] = [
@@ -175,6 +234,7 @@ def prepare_calibration_dataset(
     seed: int = 42,
     classes: Sequence[str] = MVP_DRUM_CLASSES,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
+    trim_silence: bool = True,
 ) -> tuple[pd.DataFrame, KitBankReport]:
     """Build mixed bank, generate auto-mixed phrases, write splits + report JSON."""
     bank, report = build_calibration_bank(
@@ -182,6 +242,7 @@ def prepare_calibration_dataset(
         classes=classes,
         sample_rate=sample_rate,
         seed=seed,
+        trim_silence=trim_silence,
     )
     source = "kit_calibrated" if report.has_any_user_samples else "synthetic_procedural"
     prefix = "kit" if report.has_any_user_samples else "proc"

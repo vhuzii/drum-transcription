@@ -2,7 +2,7 @@
 
 Магістерська робота: **Automatic drum transcription from audio to a quantized MIDI representation using neural networks**.
 
-Система приймає WAV із барабанною партією та записує стандартний MIDI-файл, у якому удари прив’язані до **строгої сітки 1/16**. BPM задає користувач. Velocity фіксована: **100**.
+Система приймає WAV із барабанною партією та записує стандартний MIDI-файл, у якому удари прив’язані до **строгої сітки 1/16**. BPM (і фаза сітки) за замовчуванням визначаються автоматично, але їх можна задати вручну (`--bpm`). Velocity фіксована: **100**.
 
 ## Статус
 
@@ -69,13 +69,17 @@ python -m drum_transcription.cli evaluate \
   --checkpoint runs/<run>/best_model.pt \
   --split test
 
-# 5) Транскрибування
+# 5) Транскрибування (BPM і зсув сітки визначаються автоматично)
 python -m drum_transcription.cli transcribe \
   --input path/to/drums.wav \
   --checkpoint runs/<run>/best_model.pt \
-  --bpm 120 \
   --output-midi outputs/example.mid \
   --output-events outputs/example_events.json
+# вручну: додайте --bpm 120 (за замовчуванням сітка тоді починається з 0 с;
+# --grid-offset auto або --grid-offset 0.08 змінює це)
+
+# Лише оцінка темпу (модель не потрібна)
+python -m drum_transcription.cli estimate-tempo --input path/to/drums.wav
 
 # 6) Streamlit UI
 streamlit run app/streamlit_app.py
@@ -142,6 +146,8 @@ data/raw/my_kit/hihat_closed/*.wav
 ```
 
 Довжина WAV **не мусить** бути однаковою. Одночасні удари мікшуються автоматично.  
+Тиша перед ударом і майже нечутний хвіст **обрізаються автоматично** (інакше мітки фраз зсуваються
+відносно звуку на довжину тиші); вимкнути можна прапором `--no-trim`.  
 Якщо `my_kit` порожній — `calibrate-kit` навчає на процедурних ударах (без ваших записів).
 
 ```bash
@@ -199,7 +205,8 @@ python -m pytest tests/test_thesis_acceptance.py -q
 
 ## Обмеження
 
-- BPM задає користувач (авто-BPM — future work);
+- авто-BPM дає один сталий темп на файл і фазу сітки 1/16 (такт/«раз» не визначається); для дуже
+  розріджених ритмів можливе подвоєння/половинення темпу (ноти за часом збігаються) — тоді задайте `--bpm`;
 - velocity завжди 100;
 - MVP за замовчуванням — 3 класи;
 - калібрування на one-shots адаптує **тембр**, але не живий bleed/кімнату; для сильної оцінки додайте E-GMD / Groove MIDI або кілька живих фраз як слуховий тест.

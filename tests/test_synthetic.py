@@ -34,12 +34,55 @@ def test_generate_random_pattern_multilabel() -> None:
         multi_label_prob=0.9,
         rng=rng,
     )
-    by_time: dict[float, set[str]] = {}
+    by_time: dict[int, set[str]] = {}
     for event in events:
-        # Quantize roughly to detect stacks.
-        key = round(event.timestamp, 2)
+        key = round(event.timestamp / 0.125)
         by_time.setdefault(key, set()).add(event.instrument)
     assert any(len(v) >= 2 for v in by_time.values())
+
+
+def _steps_by_class(seed: int, n_phrases: int = 200, **kwargs: object) -> list[set[str]]:
+    """Active classes per 1/16 step over many generated phrases."""
+    rng = np.random.default_rng(seed)
+    step = 0.125
+    steps: list[set[str]] = []
+    for _ in range(n_phrases):
+        by_index: dict[int, set[str]] = {}
+        for event in generate_random_pattern(n_steps=32, bpm=120.0, rng=rng, **kwargs):
+            by_index.setdefault(round(event.timestamp / step), set()).add(event.instrument)
+        steps.extend(by_index.values())
+    return steps
+
+
+def test_generate_random_pattern_has_snare_and_hihat_without_kick() -> None:
+    steps = _steps_by_class(seed=3)
+    snare_steps = [s for s in steps if "snare" in s]
+    hihat_steps = [s for s in steps if "hihat_closed" in s]
+    assert sum("kick" not in s for s in snare_steps) / len(snare_steps) > 0.5
+    assert sum(s == {"snare"} for s in steps) > 50
+    assert sum(s == {"hihat_closed"} for s in steps) > 50
+    assert sum("kick" not in s for s in hihat_steps) / len(hihat_steps) > 0.5
+    assert sum("kick" in s for s in steps) / len(steps) < 0.6
+
+
+def test_groove_template_puts_backbeat_on_two_and_four() -> None:
+    steps_by_position: dict[int, int] = {}
+    rng = np.random.default_rng(5)
+    for _ in range(100):
+        for event in generate_random_pattern(n_steps=16, bpm=120.0, groove_prob=1.0, rng=rng):
+            if event.instrument == "snare":
+                position = round(event.timestamp / 0.125) % 16
+                steps_by_position[position] = steps_by_position.get(position, 0) + 1
+    backbeat = steps_by_position.get(4, 0) + steps_by_position.get(12, 0)
+    assert backbeat / sum(steps_by_position.values()) > 0.7
+
+
+def test_generate_random_pattern_jitter_is_bounded() -> None:
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        for event in generate_random_pattern(n_steps=32, bpm=120.0, rng=rng):
+            deviation = event.timestamp - round(event.timestamp / 0.125) * 0.125
+            assert abs(deviation) <= 0.01 + 1e-9
 
 
 def test_split_by_recording_id_no_leakage() -> None:

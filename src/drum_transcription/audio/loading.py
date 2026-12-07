@@ -17,6 +17,13 @@ from drum_transcription.constants import DEFAULT_SAMPLE_RATE
 
 LOGGER = logging.getLogger(__name__)
 
+# Trailing silence: last activity is the last frame above this fraction of the
+# file peak (≈ -34 dB). A small pad keeps the final hit's decay.
+TRAILING_PEAK_FRACTION = 0.02
+TRAILING_FRAME_SECONDS = 0.02
+TRAILING_PAD_SECONDS = 0.15
+TRAILING_MIN_DURATION_SECONDS = 0.25
+
 
 def load_audio(
     path: str | Path,
@@ -24,12 +31,17 @@ def load_audio(
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     mono: bool = True,
     normalize: bool = True,
+    trim_trailing_silence: bool = True,
 ) -> tuple[torch.Tensor, int]:
     """Load an audio file, optionally convert to mono and resample.
 
     PCM WAV is decoded with the stdlib ``wave`` module. Other containers
     (M4A/AAC/MP3/…, including mislabelled ``.wav``) are decoded via
     ``afconvert`` (macOS) or ``ffmpeg`` when available.
+
+    By default the near-silent **tail** is removed (see
+    ``trim_trailing_silence_waveform``). Leading silence is kept so absolute
+    timestamps / grid offsets stay aligned with MIDI labels.
 
     Returns:
         ``(waveform, sample_rate)`` where waveform has shape ``[1, n_samples]``
@@ -50,6 +62,14 @@ def load_audio(
     waveform = torch.from_numpy(np.ascontiguousarray(array))
     if orig_sr != sample_rate:
         waveform = torchaudio.functional.resample(waveform, orig_sr, sample_rate)
+    if trim_trailing_silence:
+        waveform, removed = trim_trailing_silence_waveform(waveform, sample_rate)
+        if removed > 0.05:
+            LOGGER.info(
+                "Trimmed %.2f s of trailing silence from %s",
+                removed,
+                audio_path.name,
+            )
     if normalize:
         waveform = normalize_peak(waveform)
     LOGGER.debug("Loaded %s → shape=%s sr=%s", audio_path, tuple(waveform.shape), sample_rate)
@@ -60,6 +80,65 @@ def normalize_peak(waveform: torch.Tensor, peak: float = 0.95) -> torch.Tensor:
     """Peak-normalise without clipping (scale so max abs equals ``peak``)."""
     max_abs = waveform.abs().max().clamp_min(1e-8)
     return waveform / max_abs * peak
+
+
+def trim_trailing_silence_waveform(
+    waveform: torch.Tensor,
+    sample_rate: int,
+    *,
+    peak_fraction: float = TRAILING_PEAK_FRACTION,
+    frame_seconds: float = TRAILING_FRAME_SECONDS,
+    pad_seconds: float = TRAILING_PAD_SECONDS,
+    min_duration_seconds: float = TRAILING_MIN_DURATION_SECONDS,
+) -> tuple[torch.Tensor, float]:
+    """Cut near-silent audio after the last audible activity.
+
+    Uses a short max-abs envelope. A frame is "active" if its peak is at least
+    ``peak_fraction`` of the file peak *and* above a noise floor estimated as
+    the 10th percentile of the envelope (so quiet room hiss is ignored). Only
+    the **tail** is trimmed — the start of the file is unchanged.
+
+    Returns:
+        ``(trimmed_waveform, removed_seconds)``.
+    """
+    if waveform.numel() == 0 or sample_rate <= 0:
+        return waveform, 0.0
+
+    if waveform.ndim == 1:
+        mono = waveform
+        channels_first = False
+    else:
+        mono = waveform.mean(dim=0) if waveform.shape[0] > 1 else waveform[0]
+        channels_first = True
+
+    n_samples = int(mono.shape[-1])
+    frame = max(1, round(frame_seconds * sample_rate))
+    n_frames = n_samples // frame
+    if n_frames < 2:
+        return waveform, 0.0
+
+    samples = mono[: n_frames * frame].abs().reshape(n_frames, frame)
+    envelope = samples.max(dim=1).values
+    peak = float(envelope.max().item())
+    if peak <= 1e-8:
+        return waveform, 0.0
+
+    noise = float(torch.quantile(envelope, 0.1).item())
+    threshold = max(peak * peak_fraction, noise * 3.0, 1e-5)
+    active = envelope >= threshold
+    if not bool(active.any()):
+        return waveform, 0.0
+
+    last_active = int(torch.nonzero(active, as_tuple=False)[-1].item())
+    end = min(n_samples, (last_active + 1) * frame + round(pad_seconds * sample_rate))
+    min_end = min(n_samples, round(min_duration_seconds * sample_rate))
+    end = max(end, min_end)
+    if end >= n_samples:
+        return waveform, 0.0
+
+    removed = (n_samples - end) / float(sample_rate)
+    trimmed = waveform[:, :end] if channels_first else waveform[:end]
+    return trimmed.contiguous(), removed
 
 
 def waveform_to_numpy(waveform: torch.Tensor) -> np.ndarray:
@@ -76,7 +155,7 @@ def _read_audio_array(path: Path) -> tuple[np.ndarray, int]:
     if _looks_like_riff_wav(path):
         try:
             return _read_wav(path)
-        except wave.Error as exc:
+        except (wave.Error, ValueError) as exc:
             LOGGER.warning(
                 "RIFF header looked like WAV but decode failed (%s); trying converter",
                 exc,
@@ -108,6 +187,16 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     elif width == 1:
         data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif width == 3:
+        # Packed 24-bit little-endian PCM → sign-extended int32 → float32.
+        packed = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        ints = (
+            packed[:, 0].astype(np.int32)
+            | (packed[:, 1].astype(np.int32) << 8)
+            | (packed[:, 2].astype(np.int32) << 16)
+        )
+        ints = np.where(ints >= 0x800000, ints - 0x1000000, ints)
+        data = ints.astype(np.float32) / 8388608.0
     elif width == 4:
         data = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
     else:

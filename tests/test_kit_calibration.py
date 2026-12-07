@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from drum_transcription.cli import main
@@ -14,6 +15,7 @@ from drum_transcription.data.kit_calibration import (
     build_calibration_bank,
     inspect_kit,
     prepare_calibration_dataset,
+    trim_one_shot,
 )
 from drum_transcription.data.labels import DrumEvent
 from drum_transcription.data.synthetic import render_pattern, write_wav
@@ -156,3 +158,75 @@ def test_trainer_init_from_loads_weights(tmp_path: Path) -> None:
     for key, tensor in model.state_dict().items():
         assert torch.allclose(trainer.model.state_dict()[key], tensor)
     assert trainer.class_thresholds["kick"] == 0.7
+
+
+def _write_delayed_hit(path: Path, *, silence: float, hit: float, sample_rate: int = 22050) -> None:
+    """Silence followed by a decaying tone: the layout of a hand-recorded one-shot."""
+    n_silence = int(silence * sample_rate)
+    n_hit = int(hit * sample_rate)
+    t = np.arange(n_hit, dtype=np.float32) / sample_rate
+    tone = np.sin(2 * np.pi * 180 * t) * np.exp(-t * 25.0)
+    audio = np.concatenate([np.zeros(n_silence, dtype=np.float32), tone.astype(np.float32)])
+    write_wav(path, audio, sample_rate)
+
+
+def test_trim_one_shot_removes_leading_silence_and_tail() -> None:
+    sample_rate = 22050
+    silence = np.zeros(int(0.3 * sample_rate), dtype=np.float32)
+    t = np.arange(int(0.2 * sample_rate), dtype=np.float32) / sample_rate
+    hit = (np.sin(2 * np.pi * 200 * t) * np.exp(-t * 30.0)).astype(np.float32)
+    tail = np.zeros(int(0.5 * sample_rate), dtype=np.float32)
+    audio = np.concatenate([silence, hit, tail])
+
+    trimmed, lead = trim_one_shot(audio, sample_rate)
+
+    assert lead == pytest.approx(0.3, abs=0.01)
+    assert len(trimmed) < len(hit) + int(0.02 * sample_rate)
+    # The attack now sits within the pre-roll at the very start of the array.
+    attack = int(np.argmax(np.abs(trimmed) >= 0.1 * np.abs(trimmed).max()))
+    assert attack / sample_rate <= 0.006
+    assert trimmed.dtype == np.float32
+    assert abs(float(trimmed[-1])) < 1e-3  # faded out, no click
+
+
+def test_trim_one_shot_leaves_silence_and_empty_untouched() -> None:
+    silent = np.zeros(1000, dtype=np.float32)
+    out, lead = trim_one_shot(silent, 22050)
+    assert out is silent and lead == 0.0
+    empty = np.zeros(0, dtype=np.float32)
+    out, lead = trim_one_shot(empty, 22050)
+    assert out is empty and lead == 0.0
+
+
+def test_calibration_bank_trims_by_default_and_can_be_disabled(tmp_path: Path) -> None:
+    kit = tmp_path / "my_kit"
+    for name in MVP_DRUM_CLASSES:
+        (kit / name).mkdir(parents=True)
+        _write_delayed_hit(kit / name / f"{name}.wav", silence=0.25, hit=0.15)
+
+    bank, report = build_calibration_bank(kit, classes=MVP_DRUM_CLASSES, seed=0)
+    raw, _ = build_calibration_bank(kit, classes=MVP_DRUM_CLASSES, seed=0, trim_silence=False)
+
+    for status in report.per_class:
+        assert status.mean_trimmed_lead_ms == pytest.approx(250.0, abs=15.0)
+        assert len(bank[status.class_name][0]) < len(raw[status.class_name][0]) - 4000
+    assert any("trimmed" in note for note in report.notes)
+
+
+def test_trimmed_one_shot_sounds_at_its_label_time(tmp_path: Path) -> None:
+    kit = tmp_path / "my_kit"
+    for name in MVP_DRUM_CLASSES:
+        (kit / name).mkdir(parents=True)
+        _write_delayed_hit(kit / name / f"{name}.wav", silence=0.3, hit=0.15)
+    bank, _ = build_calibration_bank(kit, classes=MVP_DRUM_CLASSES, seed=0)
+
+    label_time = 0.5
+    mix = render_pattern(
+        [DrumEvent("snare", label_time)],
+        bank,
+        bpm=120.0,
+        duration_seconds=1.5,
+        noise_std=0.0,
+    )
+    first_sound = int(np.argmax(np.abs(mix) >= 0.1 * np.abs(mix).max())) / 22050
+    assert first_sound == pytest.approx(label_time, abs=0.01)

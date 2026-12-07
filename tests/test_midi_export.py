@@ -98,12 +98,59 @@ def test_quantized_json_sidecar_keeps_raw_timestamps(tmp_path: Path) -> None:
     midi_path = tmp_path / "q.mid"
     json_path = tmp_path / "q.json"
     quantized = export_quantized_transcription(events, 120.0, midi_path, json_path)
-    assert quantized[0].grid_index == 0
-    assert quantized[0].timestamp == 0.0
+    assert all(item.grid_index == 0 for item in quantized)
+    assert all(item.timestamp == 0.0 for item in quantized)
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    raw_times = [item["raw_timestamp"] for item in payload["events"]]
-    assert raw_times == pytest.approx([0.03, 0.04])
-    assert payload["events"][0]["quantized_timestamp"] == 0.0
+    by_instrument = {item["instrument"]: item for item in payload["events"]}
+    assert by_instrument["kick"]["raw_timestamp"] == pytest.approx(0.03)
+    assert by_instrument["hihat_closed"]["raw_timestamp"] == pytest.approx(0.04)
+    assert by_instrument["kick"]["quantized_timestamp"] == 0.0
+    assert payload["n_collapsed"] == 0
+
+
+def test_export_collapses_same_instrument_slot_keeps_raw_events(tmp_path: Path) -> None:
+    # Two snares near 0.5 → one MIDI note; kick+snare on slot 0 both kept.
+    events = [
+        DrumEvent("kick", 0.01),
+        DrumEvent("snare", 0.02),
+        DrumEvent("snare", 0.48),
+        DrumEvent("snare", 0.52),
+    ]
+    midi_path = tmp_path / "collapse.mid"
+    json_path = tmp_path / "collapse.json"
+    quantized = export_quantized_transcription(events, 120.0, midi_path, json_path)
+    assert len(quantized) == 3
+    assert {(e.instrument, e.grid_index) for e in quantized} == {
+        ("kick", 0),
+        ("snare", 0),
+        ("snare", 4),
+    }
+    notes = _note_on_messages(midi_path)
+    assert len(notes) == 3
+    pitch_counts: dict[int, int] = {}
+    for message in notes:
+        pitch_counts[message.note] = pitch_counts.get(message.note, 0) + 1
+    assert pitch_counts[DRUM_MIDI_MAP["snare"]] == 2
+    assert pitch_counts[DRUM_MIDI_MAP["kick"]] == 1
+
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["n_collapsed"] == 1
+    assert len(payload["events"]) == 3
+    assert len(payload["raw_events"]) == 4
+    snare_slot4 = next(
+        item for item in payload["events"] if item["instrument"] == "snare" and item["grid_index"] == 4
+    )
+    assert snare_slot4["raw_timestamp"] == pytest.approx(0.48)
+
+
+def test_export_allow_slot_duplicates(tmp_path: Path) -> None:
+    events = [DrumEvent("snare", 0.48), DrumEvent("snare", 0.52)]
+    midi_path = tmp_path / "dups.mid"
+    quantized = export_quantized_transcription(
+        events, 120.0, midi_path, collapse_duplicates=False
+    )
+    assert len(quantized) == 2
+    assert len(_note_on_messages(midi_path)) == 2
 
 
 def test_transcription_service_writes_midi(tmp_path: Path) -> None:

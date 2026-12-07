@@ -159,14 +159,40 @@ def onset_f1_score(
     Matching is greedy per class: each GT onset pairs with at most one prediction.
     Returns ``(onset_f1, mean_abs_timing_error)``.
     """
+    per_class, mae = onset_scores_per_class(
+        true_events,
+        pred_events,
+        tolerance_seconds=tolerance_seconds,
+        class_names=class_names,
+    )
+    tp = sum(s.true_positives for s in per_class)
+    fp = sum(s.false_positives for s in per_class)
+    fn = sum(s.false_negatives for s in per_class)
+    _, _, f1 = _prf(tp, fp, fn)
+    return f1, mae
+
+
+def onset_scores_per_class(
+    true_events: Sequence[DrumEvent],
+    pred_events: Sequence[DrumEvent],
+    *,
+    tolerance_seconds: float = 0.05,
+    class_names: Sequence[str] | None = None,
+) -> tuple[list[ClassScores], float]:
+    """Per-class onset precision/recall/F1 with temporal tolerance.
+
+    Uses the same greedy matching as ``onset_f1_score``. Returns the per-class
+    scores and the mean absolute timing error over all matched onsets.
+    """
     names = tuple(class_names) if class_names is not None else MVP_DRUM_CLASSES
     timing_errors: list[float] = []
-    tp = fp = fn = 0
+    scores: list[ClassScores] = []
 
     for name in names:
         gt = sorted(e.timestamp for e in true_events if e.instrument == name)
         pr = sorted(e.timestamp for e in pred_events if e.instrument == name)
         used = [False] * len(pr)
+        tp = fn = 0
         for g in gt:
             best_j = -1
             best_err = tolerance_seconds + 1.0
@@ -183,11 +209,23 @@ def onset_f1_score(
                 timing_errors.append(best_err)
             else:
                 fn += 1
-        fp += sum(1 for u in used if not u)
+        fp = sum(1 for u in used if not u)
+        precision, recall, f1 = _prf(tp, fp, fn)
+        scores.append(
+            ClassScores(
+                name=name,
+                precision=precision,
+                recall=recall,
+                f1=f1,
+                support=len(gt),
+                true_positives=tp,
+                false_positives=fp,
+                false_negatives=fn,
+            )
+        )
 
-    _, _, f1 = _prf(tp, fp, fn)
     mae = float(np.mean(timing_errors)) if timing_errors else 0.0
-    return f1, mae
+    return scores, mae
 
 
 def grid_metrics_from_events(

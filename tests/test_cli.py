@@ -23,6 +23,19 @@ def test_transcribe_requires_arguments() -> None:
     assert exc_info.value.code == 2
 
 
+def test_parse_threshold_overrides() -> None:
+    from drum_transcription.cli import _parse_threshold_overrides
+
+    assert _parse_threshold_overrides(["kick=0.92", "hihat_closed=0.7"]) == {
+        "kick": 0.92,
+        "hihat_closed": 0.7,
+    }
+    with pytest.raises(ValueError, match="CLASS=VALUE"):
+        _parse_threshold_overrides(["kick"])
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        _parse_threshold_overrides(["kick=1.5"])
+
+
 def test_show_config() -> None:
     assert main(["show-config", "--config", "configs/baseline_cnn.yaml"]) == 0
 

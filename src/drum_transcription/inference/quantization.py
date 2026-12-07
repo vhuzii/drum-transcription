@@ -6,9 +6,22 @@ grid derived from a user-provided BPM:
     seconds_per_sixteenth = 60.0 / bpm / 4.0
     grid_index = round(timestamp / seconds_per_sixteenth)
     quantized_time = grid_index * seconds_per_sixteenth
+
+The grid can optionally be shifted by ``offset`` seconds (the beat phase estimated
+by ``drum_transcription.inference.tempo``): ``round((timestamp - offset) / step)``.
+
+``offset`` may be a constant or a callable ``offset(t)`` so a slowly drifting live
+tempo can keep notes on the audio timeline.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
+
+# Default max distance (seconds) for snapping live training labels to 1/16.
+DEFAULT_LIVE_LABEL_SNAP_SECONDS = 0.025
+
+GridOffset = float | Callable[[float], float]
 
 
 def seconds_per_sixteenth(bpm: float) -> float:
@@ -30,41 +43,65 @@ def seconds_per_sixteenth(bpm: float) -> float:
     return 60.0 / bpm / 4.0
 
 
-def grid_index_for_timestamp(timestamp: float, bpm: float) -> int:
+def resolve_grid_offset(offset: GridOffset, timestamp: float) -> float:
+    """Evaluate a constant or time-varying grid phase at ``timestamp``."""
+    value = float(offset(timestamp)) if callable(offset) else float(offset)
+    if value < 0:
+        raise ValueError(f"offset must be non-negative, got {value}")
+    return value
+
+
+def grid_index_for_timestamp(
+    timestamp: float,
+    bpm: float,
+    offset: GridOffset = 0.0,
+) -> int:
     """Return the nearest 1/16-note index for ``timestamp``.
 
     Uses Python's ``round()`` (banker's rounding on exact halves) as specified
-    by the project formula ``round(timestamp / seconds_per_sixteenth)``.
+    by the project formula ``round((timestamp - offset) / seconds_per_sixteenth)``.
 
     Args:
         timestamp: Onset time in seconds from the start of the file. Must be >= 0.
         bpm: Tempo in beats per minute.
+        offset: Time of grid line 0 in seconds (phase of the beat grid), or a
+            callable ``offset(t)`` for a drifting phase. The default ``0.0``
+            anchors the grid to the start of the file. Onsets that fall before
+            the first grid line are snapped to index 0.
 
     Returns:
-        Integer grid index, where 0 is the first sixteenth of the file.
+        Integer grid index, where 0 is the first sixteenth of the grid.
 
     Raises:
-        ValueError: If ``timestamp`` is negative or ``bpm`` is not positive.
+        ValueError: If ``timestamp`` or ``offset`` is negative or ``bpm`` is not positive.
     """
     if timestamp < 0:
         raise ValueError(f"timestamp must be non-negative, got {timestamp}")
+    phase = resolve_grid_offset(offset, timestamp)
     step = seconds_per_sixteenth(bpm)
-    return round(timestamp / step)
+    return max(0, round((timestamp - phase) / step))
 
 
-def quantize_timestamp(timestamp: float, bpm: float) -> tuple[int, float]:
+def quantize_timestamp(
+    timestamp: float,
+    bpm: float,
+    offset: GridOffset = 0.0,
+) -> tuple[int, float]:
     """Snap a timestamp to the nearest 1/16-note.
 
     Args:
         timestamp: Onset time in seconds from the start of the file.
         bpm: Tempo in beats per minute.
+        offset: Time of grid line 0 in seconds, or a callable ``offset(t)``
+            (see ``grid_index_for_timestamp``).
 
     Returns:
         ``(grid_index, quantized_time)`` where
-        ``quantized_time = grid_index * seconds_per_sixteenth(bpm)``.
+        ``quantized_time = offset(t) + grid_index * seconds_per_sixteenth(bpm)``.
     """
-    index = grid_index_for_timestamp(timestamp, bpm)
-    quantized_time = index * seconds_per_sixteenth(bpm)
+    phase = resolve_grid_offset(offset, timestamp)
+    index = grid_index_for_timestamp(timestamp, bpm, phase)
+    quantized_time = phase + index * seconds_per_sixteenth(bpm)
     return index, quantized_time
 
 

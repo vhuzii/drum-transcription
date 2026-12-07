@@ -170,6 +170,10 @@ class Trainer:
             class_names=self.class_names,
             audio_config=self.config.audio,
             segment_frames=self.config.training.segment_frames,
+            live_label_snap_ms=self.config.data.live_label_snap_ms,
+            # Augment only the shuffled (train) loader; val/test stay clean.
+            augment_prob=self.config.data.augment_prob if shuffle else 0.0,
+            augment_seed=self.config.seed,
         )
         return DataLoader(
             dataset,
@@ -321,6 +325,7 @@ def evaluate_checkpoint(
         class_names=class_names,
         audio_config=config.audio,
         segment_frames=config.training.segment_frames,
+        live_label_snap_ms=config.data.live_label_snap_ms,
     )
     loader = DataLoader(dataset, batch_size=config.training.batch_size, shuffle=False)
 

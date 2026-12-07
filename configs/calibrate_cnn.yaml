@@ -47,3 +47,5 @@ data:
   train_manifest: data/splits/kit_calibrated/train.csv
   val_manifest: data/splits/kit_calibrated/validation.csv
   test_manifest: data/splits/kit_calibrated/test.csv
+  # Snap live MIDI onsets to 1/16 if within this many ms (0 = off).
+  live_label_snap_ms: 25

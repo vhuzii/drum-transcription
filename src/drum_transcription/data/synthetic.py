@@ -25,6 +25,9 @@ from drum_transcription.midi.exporter import export_midi
 
 LOGGER = logging.getLogger(__name__)
 
+GROOVE_PROB = 0.6
+JITTER_SECONDS = 0.01
+
 
 def synthesize_one_shot(
     instrument: str,
@@ -157,31 +160,83 @@ def generate_random_pattern(
     classes: Sequence[str] = MVP_DRUM_CLASSES,
     density: float = 0.35,
     multi_label_prob: float = 0.4,
+    groove_prob: float = GROOVE_PROB,
+    jitter_seconds: float = JITTER_SECONDS,
     rng: np.random.Generator | None = None,
 ) -> list[DrumEvent]:
-    """Sample a random multi-label 1/16 pattern and return onset events."""
+    """Sample a 1/16 drum pattern and return onset events.
+
+    With probability ``groove_prob`` the phrase follows a groove template: kick
+    on beats 1 and 3, snare on 2 and 4, hi-hat in quarters or eighths, with
+    dropouts and occasional extra hits. Otherwise each step is active with
+    probability ``density`` and holds one random class, plus every other class
+    with probability ``multi_label_prob``. No class is forced onto another, so
+    snare-only and hi-hat-only steps are common. Every onset gets its own
+    timing jitter of up to ``±jitter_seconds``.
+    """
     rng = rng or np.random.default_rng()
     step = seconds_per_sixteenth(bpm)
+    if rng.random() < groove_prob:
+        steps = _groove_steps(n_steps, classes, rng)
+    else:
+        steps = _random_steps(n_steps, classes, density, multi_label_prob, rng)
     events: list[DrumEvent] = []
+    for grid_index in sorted(steps):
+        for name in classes:
+            if name not in steps[grid_index]:
+                continue
+            jitter = float(rng.uniform(-jitter_seconds, jitter_seconds))
+            timestamp = max(0.0, grid_index * step + jitter)
+            events.append(DrumEvent(name, timestamp, DEFAULT_VELOCITY))
+    events.sort(key=lambda e: (e.timestamp, e.instrument))
+    return events
+
+
+def _groove_steps(
+    n_steps: int,
+    classes: Sequence[str],
+    rng: np.random.Generator,
+) -> dict[int, set[str]]:
+    """Active classes per 1/16 step for a backbeat groove (positions within a bar)."""
+    hihat_period = int(rng.choice([2, 4]))
+    play_hihat = rng.random() < 0.9
+    steps: dict[int, set[str]] = {}
+    for grid_index in range(n_steps):
+        position = grid_index % 16
+        for name in classes:
+            if name == "kick":
+                prob = 0.9 if position in (0, 8) else 0.15 if position in (6, 10, 14) else 0.03
+            elif name == "snare":
+                prob = 0.9 if position in (4, 12) else 0.04
+            elif name == "hihat_closed":
+                on_pulse = grid_index % hihat_period == 0
+                prob = (0.92 if on_pulse else 0.03) if play_hihat else 0.0
+            else:
+                prob = 0.03
+            if rng.random() < prob:
+                steps.setdefault(grid_index, set()).add(name)
+    return steps
+
+
+def _random_steps(
+    n_steps: int,
+    classes: Sequence[str],
+    density: float,
+    multi_label_prob: float,
+    rng: np.random.Generator,
+) -> dict[int, set[str]]:
+    """Active classes per 1/16 step, each class independent of the others."""
+    steps: dict[int, set[str]] = {}
     for grid_index in range(n_steps):
         if rng.random() > density:
             continue
-        active = [classes[0]]
-        for name in classes[1:]:
-            if rng.random() < multi_label_prob:
-                active.append(name)
-        if (
-            "hihat_closed" in classes
-            and grid_index % 2 == 0
-            and rng.random() < 0.7
-            and "hihat_closed" not in active
-        ):
-            active.append("hihat_closed")
-        jitter = float(rng.uniform(-0.008, 0.008))
-        timestamp = max(0.0, grid_index * step + jitter)
-        for name in active:
-            events.append(DrumEvent(name, timestamp, DEFAULT_VELOCITY))
-    return events
+        primary = classes[int(rng.integers(0, len(classes)))]
+        active = {primary}
+        for name in classes:
+            if name != primary and rng.random() < multi_label_prob:
+                active.add(name)
+        steps[grid_index] = active
+    return steps
 
 
 def render_pattern(

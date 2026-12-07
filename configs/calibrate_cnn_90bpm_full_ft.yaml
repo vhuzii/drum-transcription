@@ -1,0 +1,50 @@
+# Fine-tune on full hand-corrected 90bpm.wav groove (~95 BPM MIDI).
+# Init from current best; previous saved under checkpoints/archive/.
+seed: 42
+experiment_name: calibrate_cnn_90bpm_full_ft
+
+audio:
+  sample_rate: 22050
+  n_fft: 1024
+  hop_length: 256
+  n_mels: 128
+  f_min: 20.0
+  f_max: 11025.0
+  normalize: true
+
+model:
+  name: cnn
+  classes:
+    - kick
+    - snare
+    - hihat_closed
+
+training:
+  batch_size: 16
+  max_epochs: 15
+  learning_rate: 0.00005
+  weight_decay: 0.0
+  early_stopping_patience: 5
+  gradient_clip_norm: 1.0
+  pos_weight: null
+  num_workers: 0
+  segment_frames: 128
+  scheduler:
+    name: reduce_on_plateau
+    factor: 0.5
+    patience: 2
+
+inference:
+  default_threshold: 0.5
+  note_duration_seconds: 0.08
+  velocity: 100
+  peak_min_distance_seconds: 0.03
+
+quantization:
+  subdivision: 16
+
+data:
+  train_manifest: data/splits/kit_calibrated/train.csv
+  val_manifest: data/splits/kit_calibrated/validation.csv
+  test_manifest: data/splits/kit_calibrated/test.csv
+  live_label_snap_ms: 25

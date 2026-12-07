@@ -73,3 +73,25 @@ def test_one_bar_of_four_four_has_sixteen_steps() -> None:
 
 def test_two_bars_have_thirty_two_steps() -> None:
     assert n_sixteenth_steps(4.0, 120.0) == 32
+
+
+def test_quantize_timestamp_with_grid_offset() -> None:
+    # Grid lines at 0.04, 0.165, 0.29 ... (step 0.125, offset 0.04).
+    index, time = quantize_timestamp(0.30, 120.0, offset=0.04)
+    assert index == 2
+    assert time == pytest.approx(0.29)
+
+
+def test_zero_offset_is_the_default_behaviour() -> None:
+    assert quantize_timestamp(1.37, 128.0, offset=0.0) == quantize_timestamp(1.37, 128.0)
+
+
+def test_events_before_first_grid_line_snap_to_index_zero() -> None:
+    index, time = quantize_timestamp(0.0, 120.0, offset=0.1)
+    assert index == 0
+    assert time == pytest.approx(0.1)
+
+
+def test_quantize_rejects_negative_offset() -> None:
+    with pytest.raises(ValueError, match="offset"):
+        grid_index_for_timestamp(0.5, 120.0, offset=-0.01)

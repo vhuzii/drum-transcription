@@ -94,6 +94,12 @@ class DataConfig:
     train_manifest: str = "data/splits/train.csv"
     val_manifest: str = "data/splits/validation.csv"
     test_manifest: str = "data/splits/test.csv"
+    # For live phrases only: snap a MIDI onset to the nearest 1/16 if it is
+    # within this many milliseconds of the slot (0 disables). Softens imprecise
+    # DAW markers without forcing clearly off-grid hits onto the grid.
+    live_label_snap_ms: float = 25.0
+    # Train-only: probability of each domain-gap waveform transform (0 disables).
+    augment_prob: float = 0.0
 
 
 @dataclass(frozen=True)

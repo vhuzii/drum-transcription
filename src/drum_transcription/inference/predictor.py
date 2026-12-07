@@ -71,18 +71,23 @@ class DrumPredictor:
             self.class_names,
         )
 
-    @torch.no_grad()
-    def predict_probabilities(self, audio_path: str | Path) -> np.ndarray:
-        """Return sigmoid probabilities ``[time, classes]``."""
+    def load_waveform(self, audio_path: str | Path) -> torch.Tensor:
+        """Load audio as the model expects it: mono ``[1, n]`` at the config rate."""
         audio_cfg: AudioConfig = self.config.audio
-        waveform, sr = load_audio(
+        waveform, _sr = load_audio(
             audio_path,
             sample_rate=audio_cfg.sample_rate,
             normalize=audio_cfg.normalize,
         )
+        return waveform
+
+    @torch.no_grad()
+    def probabilities_from_waveform(self, waveform: torch.Tensor) -> np.ndarray:
+        """Return sigmoid probabilities ``[time, classes]`` for a loaded waveform."""
+        audio_cfg: AudioConfig = self.config.audio
         mel = compute_log_mel(
             waveform,
-            sample_rate=sr,
+            sample_rate=audio_cfg.sample_rate,
             n_fft=audio_cfg.n_fft,
             hop_length=audio_cfg.hop_length,
             n_mels=audio_cfg.n_mels,
@@ -92,8 +97,11 @@ class DrumPredictor:
         # [1, 1, M, T]
         x = mel.unsqueeze(0).unsqueeze(0).to(self.device)
         logits = self.model(x)
-        probs = torch.sigmoid(logits)[0].cpu().numpy()
-        return probs
+        return torch.sigmoid(logits)[0].cpu().numpy()
+
+    def predict_probabilities(self, audio_path: str | Path) -> np.ndarray:
+        """Return sigmoid probabilities ``[time, classes]``."""
+        return self.probabilities_from_waveform(self.load_waveform(audio_path))
 
     def predict_events(
         self,
@@ -104,7 +112,22 @@ class DrumPredictor:
         velocity: int = DEFAULT_VELOCITY,
     ) -> list[DrumEvent]:
         """Predict discrete onsets for a WAV file."""
-        probs = self.predict_probabilities(audio_path)
+        return self.events_from_probabilities(
+            self.predict_probabilities(audio_path),
+            thresholds=thresholds,
+            min_distance_seconds=min_distance_seconds,
+            velocity=velocity,
+        )
+
+    def events_from_probabilities(
+        self,
+        probs: np.ndarray,
+        *,
+        thresholds: Mapping[str, float] | None = None,
+        min_distance_seconds: float | None = None,
+        velocity: int = DEFAULT_VELOCITY,
+    ) -> list[DrumEvent]:
+        """Peak-pick onsets from probabilities returned by ``probabilities_from_waveform``."""
         thr = thresholds or self.class_thresholds
         min_dist = (
             min_distance_seconds

@@ -24,7 +24,13 @@ from drum_transcription.constants import (
     MIDI_DRUM_CHANNEL,
     MIDI_PITCH_TO_DRUM,
 )
-from drum_transcription.data.labels import DrumEvent, QuantizedDrumEvent, quantize_events
+from drum_transcription.data.labels import (
+    DrumEvent,
+    QuantizedDrumEvent,
+    collapse_slot_duplicates,
+    quantize_events,
+)
+from drum_transcription.inference.quantization import GridOffset, resolve_grid_offset
 
 LOGGER = logging.getLogger(__name__)
 
@@ -157,6 +163,7 @@ def export_events_json(
     path: str | Path,
     bpm: float,
     *,
+    grid_offset: float = 0.0,
     extra: dict[str, Any] | None = None,
 ) -> Path:
     """Write raw and quantized timestamps for analysis (JSON sidecar)."""
@@ -164,6 +171,7 @@ def export_events_json(
     json_path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "bpm": bpm,
+        "grid_offset": grid_offset,
         "n_events": len(quantized_events),
         "events": [
             {
@@ -199,14 +207,47 @@ def export_quantized_transcription(
     *,
     note_duration_seconds: float = DEFAULT_NOTE_DURATION_SECONDS,
     velocity: int = DEFAULT_VELOCITY,
+    grid_offset: GridOffset = 0.0,
+    extra: dict[str, Any] | None = None,
+    raw_events: Sequence[DrumEvent] | None = None,
+    soft_quantize: bool = False,
+    max_snap_fraction: float = 0.35,
+    collapse_duplicates: bool = True,
 ) -> list[QuantizedDrumEvent]:
     """Quantize onsets to 1/16, write MIDI, and optionally write a JSON sidecar.
 
+    ``raw_events`` are the onsets written as ``raw_events`` in the sidecar when
+    they differ from ``events`` (e.g. before pulse regularization). Sidecar
+    ``events`` are the quantized (and optionally collapsed) notes written to MIDI.
+
     This is the Phase 2 application entry point: it does not require a neural
     network. Later phases feed model-decoded onsets into the same function.
+
+    ``grid_offset`` is the time (seconds) of grid line 0, or a callable
+    ``offset(t)`` for a drifting live grid. The MIDI notes stay on the audio
+    timeline, so the file lines up with the source recording in a DAW.
+
+    ``soft_quantize`` keeps off-grid raw times when an onset is farther than
+    ``max_snap_fraction`` of a 1/16 from the nearest slot (see ``quantize_events``).
+
+    ``collapse_duplicates`` (default True) keeps at most one note per
+    ``(instrument, grid_index)`` so double-triggers do not stack on one slot.
     """
     normalized = [DrumEvent(item.instrument, item.timestamp, velocity) for item in events]
-    quantized = quantize_events(normalized, bpm)
+    quantized = quantize_events(
+        normalized,
+        bpm,
+        grid_offset,
+        soft=soft_quantize,
+        max_snap_fraction=max_snap_fraction,
+    )
+    n_before = len(quantized)
+    if collapse_duplicates:
+        quantized = collapse_slot_duplicates(quantized)
+    n_collapsed = n_before - len(quantized)
+    # Mutate caller's extra when provided so services can read n_collapsed back.
+    payload = extra if extra is not None else {}
+    payload["n_collapsed"] = n_collapsed
     export_midi(
         quantized,
         midi_path,
@@ -216,7 +257,16 @@ def export_quantized_transcription(
         use_quantized_time=True,
     )
     if events_path is not None:
-        export_events_json(normalized, quantized, events_path, bpm)
+        # Sidecar stores a scalar phase (t=0); series samples live in ``extra``.
+        scalar_offset = resolve_grid_offset(grid_offset, 0.0)
+        export_events_json(
+            normalized if raw_events is None else raw_events,
+            quantized,
+            events_path,
+            bpm,
+            grid_offset=scalar_offset,
+            extra=payload,
+        )
     return quantized
 
 

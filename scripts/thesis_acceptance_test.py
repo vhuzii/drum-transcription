@@ -171,10 +171,7 @@ def check_e2e_transcribe() -> list[Check]:
             Check(
                 name="e2e:transcribe",
                 ok=ok,
-                detail=(
-                    f"{wavs[0].name} → {out_midi.name}, "
-                    f"events={len(result.quantized_events)}"
-                ),
+                detail=(f"{wavs[0].name} → {out_midi.name}, events={len(result.quantized_events)}"),
             )
         ]
     except Exception as exc:
